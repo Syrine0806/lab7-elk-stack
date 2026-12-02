@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="fr">
+<head><meta charset="utf-8"><title>Accueil — Lab 7 ELK</title><link rel="stylesheet" href="/assets/style.css"></head>
+<body>
+<header><strong>Lab 7 · ELK Stack</strong> &nbsp; <a href="/">Accueil</a><a href="/about.html">À propos</a><a href="/products.html">Produits</a><a href="/contact.html">Contact</a></header>
+<main>
+<h1>Serveur Apache supervisé par la stack ELK</h1>
+<p class="muted">Lab 7 — Syrine Guesmi</p>
+<div class="card">Chaque visite de cette page écrit une ligne dans <code>/var/log/apache2/access.log</code>.
+Logstash (pipeline <code>apache</code>) et Filebeat (module <code>apache</code>) lisent ce fichier et
+envoient les événements vers Elasticsearch, visualisés ensuite dans Kibana.</div>
+</main>
+</body>
+</html>

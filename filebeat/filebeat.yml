@@ -1,0 +1,27 @@
+# Filebeat — Lab 7 (Apache module)
+# Credentials come from the environment: the long-running agent uses the
+# least-privilege `filebeat_internal` account; the one-shot `filebeat-setup`
+# service uses the superuser to install templates, pipelines and dashboards.
+
+filebeat.config.modules:
+  path: ${path.config}/modules.d/*.yml
+  reload.enabled: true
+  reload.period: 15s
+
+output.elasticsearch:
+  hosts: ["http://elasticsearch:9200"]
+  username: "${ES_USERNAME}"
+  password: "${ES_PASSWORD}"
+
+# Single-node cluster: no replicas, so the data stream stays green.
+setup.template.settings:
+  index.number_of_shards: 1
+  index.number_of_replicas: 0
+
+setup.kibana:
+  host: "http://kibana:5601"
+  username: "${ES_USERNAME}"
+  password: "${ES_PASSWORD}"
+
+logging.level: info
+logging.to_stderr: true

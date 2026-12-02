@@ -1,0 +1,8 @@
+# Secrets — never commit real credentials
+.env
+
+# Local artefacts
+*.log
+.DS_Store
+docs/_build/
+.venv/

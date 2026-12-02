@@ -1,0 +1,11 @@
+# Logstash settings — Lab 7
+node.name: logstash
+api.http.host: "0.0.0.0"      # monitoring API (published on 127.0.0.1:9600 only)
+log.level: info
+
+# Hot-reload the pipeline when apache.conf changes (no restart needed).
+config.reload.automatic: true
+config.reload.interval: 5s
+
+# Explicit settings recommended before 9.x (silences deprecation warnings).
+pipeline.buffer.type: heap

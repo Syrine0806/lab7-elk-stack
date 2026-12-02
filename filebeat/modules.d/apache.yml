@@ -1,0 +1,8 @@
+# Apache module — equivalent of `filebeat modules enable apache`, kept as code.
+- module: apache
+  access:
+    enabled: true
+    var.paths: ["/var/log/apache2/access.log*"]
+  error:
+    enabled: true
+    var.paths: ["/var/log/apache2/error.log*"]

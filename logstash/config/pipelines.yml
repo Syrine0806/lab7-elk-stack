@@ -1,0 +1,6 @@
+# One explicit pipeline per data source (better isolation than a single catch-all).
+- pipeline.id: apache
+  path.config: "/usr/share/logstash/pipeline/apache.conf"
+  pipeline.workers: 1
+  pipeline.ordered: false
+  pipeline.ecs_compatibility: v8

@@ -1,0 +1,231 @@
+# Lab 7 — ELK Stack (Elasticsearch, Logstash, Kibana) + Filebeat on Apache logs
+# Author: Syrine Guesmi
+#
+# Startup order (same as the lab): Elasticsearch -> Kibana -> Logstash, then Filebeat.
+# It is enforced with healthchecks + depends_on conditions instead of manual waits.
+
+name: elk-lab7
+
+x-logging: &default-logging
+  driver: json-file
+  options:
+    max-size: "10m"
+    max-file: "3"
+
+services:
+  # ---------------------------------------------------------------- Elasticsearch
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION:?set ELASTIC_VERSION}
+    environment:
+      node.name: es01
+      cluster.name: elk-lab7
+      discovery.type: single-node
+      bootstrap.memory_lock: "true"
+      ES_JAVA_OPTS: "-Xms${ES_HEAP:-512m} -Xmx${ES_HEAP:-512m}"
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD:?set ELASTIC_PASSWORD}
+      xpack.security.enabled: "true"
+      # Local single-host lab: HTTP + authentication. Enable TLS for anything multi-host.
+      xpack.security.http.ssl.enabled: "false"
+      xpack.security.transport.ssl.enabled: "false"
+      xpack.license.self_generated.type: basic
+      xpack.ml.enabled: "false"
+    ulimits:
+      memlock: { soft: -1, hard: -1 }
+      nofile: { soft: 65535, hard: 65535 }
+    volumes:
+      - es_data:/usr/share/elasticsearch/data
+    ports:
+      - "127.0.0.1:9200:9200"
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -u elastic:$${ELASTIC_PASSWORD} http://localhost:9200/_cluster/health | grep -qE '\"status\":\"(green|yellow)\"'"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+      start_period: 30s
+    # 512 MB heap + off-heap (direct buffers, metaspace, Lucene): ~1 GB RSS.
+    mem_limit: 1536m
+    restart: unless-stopped
+    logging: *default-logging
+    networks: [elk]
+
+  # One-shot bootstrap: users, roles, ILM policy, index template.
+  setup:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    entrypoint: ["bash", "/setup/setup.sh"]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD:?set KIBANA_SYSTEM_PASSWORD}
+      LOGSTASH_INTERNAL_PASSWORD: ${LOGSTASH_INTERNAL_PASSWORD:?set LOGSTASH_INTERNAL_PASSWORD}
+      FILEBEAT_INTERNAL_PASSWORD: ${FILEBEAT_INTERNAL_PASSWORD:?set FILEBEAT_INTERNAL_PASSWORD}
+      LAB_USER: ${LAB_USER:-syrine}
+      LAB_USER_PASSWORD: ${LAB_USER_PASSWORD:?set LAB_USER_PASSWORD}
+    volumes:
+      - ./setup:/setup:ro
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    restart: "no"
+    logging: *default-logging
+    networks: [elk]
+
+  # ---------------------------------------------------------------- Kibana
+  kibana:
+    image: docker.elastic.co/kibana/kibana:${ELASTIC_VERSION}
+    environment:
+      KIBANA_SYSTEM_PASSWORD: ${KIBANA_SYSTEM_PASSWORD}
+      KIBANA_ENCRYPTION_KEY: ${KIBANA_ENCRYPTION_KEY:?set KIBANA_ENCRYPTION_KEY}
+    volumes:
+      - ./kibana/config/kibana.yml:/usr/share/kibana/config/kibana.yml:ro
+    ports:
+      - "127.0.0.1:5601:5601"
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s -o /dev/null -w '%{http_code}' http://localhost:5601/login | grep -q 200"]
+      interval: 10s
+      timeout: 5s
+      retries: 40
+      start_period: 40s
+    mem_limit: 1200m
+    restart: unless-stopped
+    logging: *default-logging
+    networks: [elk]
+
+  # One-shot: data view apache-* + lab dashboard (saved objects as code).
+  kibana-setup:
+    # Reuses the Elasticsearch image (ships curl) — no extra image to download.
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    entrypoint: ["sh", "/kibana-setup/setup.sh"]
+    environment:
+      ELASTIC_PASSWORD: ${ELASTIC_PASSWORD}
+    volumes:
+      - ./kibana/setup:/kibana-setup:ro
+    depends_on:
+      kibana:
+        condition: service_healthy
+    restart: "no"
+    logging: *default-logging
+    networks: [elk]
+
+  # ---------------------------------------------------------------- Logstash
+  logstash:
+    image: docker.elastic.co/logstash/logstash:${ELASTIC_VERSION}
+    environment:
+      LS_JAVA_OPTS: "-Xms${LS_HEAP:-384m} -Xmx${LS_HEAP:-384m}"
+      LOGSTASH_INTERNAL_PASSWORD: ${LOGSTASH_INTERNAL_PASSWORD}
+      LOGSTASH_DEBUG: ${LOGSTASH_DEBUG:-false}
+    volumes:
+      - ./logstash/config/logstash.yml:/usr/share/logstash/config/logstash.yml:ro
+      - ./logstash/config/pipelines.yml:/usr/share/logstash/config/pipelines.yml:ro
+      - ./logstash/pipeline:/usr/share/logstash/pipeline:ro
+      # Read-only access to Apache logs (Docker equivalent of `usermod -aG adm logstash`).
+      - apache_logs:/var/log/apache2:ro
+      - logstash_data:/usr/share/logstash/data
+    ports:
+      - "127.0.0.1:9600:9600"
+    depends_on:
+      setup:
+        condition: service_completed_successfully
+      elasticsearch:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "curl -s http://localhost:9600/ | grep -q '\"status\":\"green\"'"]
+      interval: 15s
+      timeout: 5s
+      retries: 20
+      start_period: 40s
+    mem_limit: 900m
+    restart: unless-stopped
+    logging: *default-logging
+    networks: [elk]
+
+  # ---------------------------------------------------------------- Apache (log source)
+  apache:
+    build: ./apache
+    image: elk-lab7/apache:2.4
+    volumes:
+      - apache_logs:/var/log/apache2
+    ports:
+      - "127.0.0.1:${APACHE_PORT:-8081}:80"
+    healthcheck:
+      test: ["CMD", "wget", "-q", "--spider", "http://localhost/healthz"]
+      interval: 15s
+      timeout: 3s
+      retries: 5
+    mem_limit: 128m
+    restart: unless-stopped
+    logging: *default-logging
+    networks: [elk]
+
+  # ---------------------------------------------------------------- Filebeat
+  # One-shot: index template, ILM, ingest pipelines and Kibana dashboards.
+  # Runs with the superuser because it installs cluster-wide resources.
+  filebeat-setup:
+    image: docker.elastic.co/beats/filebeat:${ELASTIC_VERSION}
+    command:
+      - sh
+      - -c
+      - >-
+        filebeat setup -e --strict.perms=false --index-management --dashboards
+        -E setup.template.overwrite=true &&
+        filebeat setup -e --strict.perms=false --pipelines --modules apache
+        -M "apache.access.enabled=true" -M "apache.error.enabled=true"
+    environment:
+      ES_USERNAME: elastic
+      ES_PASSWORD: ${ELASTIC_PASSWORD}
+    volumes:
+      - ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - ./filebeat/modules.d:/usr/share/filebeat/modules.d:ro
+    depends_on:
+      kibana:
+        condition: service_healthy
+    restart: "no"
+    logging: *default-logging
+    networks: [elk]
+
+  filebeat:
+    image: docker.elastic.co/beats/filebeat:${ELASTIC_VERSION}
+    command: ["-e", "--strict.perms=false"]
+    environment:
+      ES_USERNAME: filebeat_internal
+      ES_PASSWORD: ${FILEBEAT_INTERNAL_PASSWORD}
+    volumes:
+      - ./filebeat/filebeat.yml:/usr/share/filebeat/filebeat.yml:ro
+      - ./filebeat/modules.d:/usr/share/filebeat/modules.d:ro
+      - apache_logs:/var/log/apache2:ro
+      - filebeat_data:/usr/share/filebeat/data
+    depends_on:
+      filebeat-setup:
+        condition: service_completed_successfully
+    mem_limit: 256m
+    restart: unless-stopped
+    logging: *default-logging
+    networks: [elk]
+
+  # ---------------------------------------------------------------- Traffic generator (optional)
+  # docker compose --profile traffic run --rm traffic
+  traffic:
+    image: docker.elastic.co/elasticsearch/elasticsearch:${ELASTIC_VERSION}
+    profiles: ["traffic"]
+    entrypoint: ["sh", "/scripts/generate-traffic.sh"]
+    environment:
+      TARGET: http://apache
+      COUNT: ${COUNT:-200}
+      DELAY: ${DELAY:-0.3}
+    volumes:
+      - ./scripts:/scripts:ro
+    depends_on:
+      apache:
+        condition: service_healthy
+    networks: [elk]
+
+volumes:
+  es_data:
+  logstash_data:
+  filebeat_data:
+  apache_logs:
+
+networks:
+  elk:
+    driver: bridge
